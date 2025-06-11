@@ -5,11 +5,17 @@ from fastapi import HTTPException
 import logging , asyncio 
 from typing import Any
 from fastapi import Header
+from fastapi.responses import JSONResponse
 
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI()
 
+
+
+@app.get("/health")
+def health_check():
+    return JSONResponse(content={"status": "ok"})
 #input scheme
 class PredictRequest(BaseModel):
     model: Literal["Random Forest", "SVM"]
