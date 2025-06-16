@@ -6,6 +6,9 @@ import logging , asyncio
 from typing import Any
 from fastapi import Header
 from fastapi.responses import JSONResponse
+import pandas as pd
+import joblib
+from model_utils import predict as predict_real
 
 logging.basicConfig(level=logging.INFO)
 
@@ -26,27 +29,19 @@ class MultiPredictRequest(BaseModel):
 
 #Prediction logic 
 def predict_with_random_forest(features):
-    return ["RF prediction for " + str(features)]
+    return predict_real("random_forest", features)
 
 def predict_with_svm(features):
-    return ["SVM prediction for " + str(features)]
+    return predict_real("svm", features) 
 
 async def predict_model(model: str, features: List[float]) -> dict[str, Any]:
-    async def predict():
-        if model == "Random Forest":
-            return ["RF prediction for " + str(features)]
-        elif model == "SVM":
-            return ["SVM prediction for " + str(features)]
-        else:
-            raise ValueError("Invalid model selected.")
-
-    try:
-        prediction = await asyncio.wait_for(predict(), timeout=2)
-        return {"model": model, "prediction": prediction}
-    except asyncio.TimeoutError:
-        return {"model": model, "error": "Prediction timed out"}
-    except Exception as e:
-        return {"model": model, "error": str(e)}
+    model_key = "random_forest" if model == "Random Forest" else "svm"
+    proba = predict_real(model_key, features)
+    return {
+    "model": model,
+    "survived": proba >= 0.5,
+    "probability": proba 
+    }  
 
 #API endpoint
 @app.post("/predict")
@@ -58,7 +53,12 @@ def predict(request: PredictRequest):
     else:
         raise HTTPException(status_code=400, detail="Invalid model selected.")
     logging.info(f"Received request - Model: {request.model}, Input: {request.input}")     
-    return {"prediction": prediction}
+    return {
+    "model": request.model,
+    "survived": prediction >= 0.5,
+    "probability": prediction }
+
+
 @app.post("/predict-multi")
 async def predict_multi(
     request: MultiPredictRequest,
