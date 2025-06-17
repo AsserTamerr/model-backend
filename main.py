@@ -6,8 +6,8 @@ import logging , asyncio
 from typing import Any
 from fastapi import Header
 from fastapi.responses import JSONResponse
-import pandas as pd
-import joblib
+# import pandas as pd
+# import joblib
 from model_utils import predict as predict_real
 
 logging.basicConfig(level=logging.INFO)
