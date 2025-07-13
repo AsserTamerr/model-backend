@@ -37,15 +37,15 @@ app.add_middleware(
 
 # Data models
 class PassengerData(BaseModel):
-    pclass: int  # 1, 2, or 3
-    sex: str  # "male" or "female"
-    age: Optional[float] = None  # 0-100
-    sibsp: int = 0  # Number of siblings/spouses
-    parch: int = 0  # Number of parents/children
-    fare: float  # 0-500
-    embarked: Optional[str] = None  # "C", "Q", or "S"
-    title: Optional[str] = None  # Title from name
-    cabin_letter: Optional[str] = None  # First letter of cabin (deck)
+    pclass: Optional[int] = None
+    sex: Optional[str] = None
+    age: Optional[float] = None
+    sibsp: Optional[int] = None
+    parch: Optional[int] = None
+    fare: Optional[float] = None
+    embarked: Optional[str] = None
+    title: Optional[str] = None
+    cabin_letter: Optional[str] = None
 
 
 class PredictionRequest(BaseModel):
@@ -73,6 +73,18 @@ class ModelInfo(BaseModel):
     is_default: bool
 
 
+class PassengerFeatures(BaseModel):
+    Pclass: Optional[int]
+    Sex: Optional[str]
+    Age: Optional[float]
+    SibSp: Optional[int]
+    Parch: Optional[int]
+    Fare: Optional[float]
+    Embarked: Optional[str]
+    Title: Optional[str]
+    CabinLetter: Optional[str]
+
+
 # Global variables
 models = {}
 model_metadata = {}
@@ -80,6 +92,8 @@ train_df = None
 test_df = None
 combined_data = None
 feature_encoders = {}
+trained_model_features = {}
+model_accuracy = {}
 
 # Default algorithms mapping
 ALGORITHMS = {
@@ -161,8 +175,8 @@ def load_dataset():
         # Then convert to numerical code
         combined_data['AgeBin'] = combined_data['AgeBand'].cat.codes
 
-        # Create Age*Class interaction
-        combined_data['Age*Class'] = combined_data['Age'] * combined_data['Pclass']
+        # Create Age_Class interaction
+        combined_data['Age_Class'] = combined_data['Age'] * combined_data['Pclass']
 
         # Process Embarked - fill missing values with most common
         combined_data['Embarked'].fillna(combined_data['Embarked'].mode()[0], inplace=True)
@@ -218,85 +232,44 @@ def load_dataset():
         raise
 
 
-def preprocess_passenger_data(passenger: PassengerData) -> np.ndarray:
-    """Convert passenger data to model input format using notebook approach"""
-    try:
-        # Calculate family size
-        family_size = passenger.sibsp + passenger.parch + 1
 
-        # Create IsAlone feature
-        is_alone = 1 if family_size == 1 else 0
+def preprocess_passenger_data(passenger: PassengerData) -> pd.DataFrame:
+    """Convert passenger input to features dataframe with proper feature names"""
+    data = passenger.model_dump()
 
-        # Set default values for optional fields
-        title = passenger.title if passenger.title else "Mr" if passenger.sex == "male" else "Miss"
-        embarked = passenger.embarked if passenger.embarked else "S"
-        cabin_letter = passenger.cabin_letter if passenger.cabin_letter else "U"
+    # Provide default values if any are missing or None
+    data["Pclass"] = data.get("pclass") or 3
+    data["Sex"] = data.get("sex") or "male"
+    data["Age"] = data.get("age") if data.get("age") is not None else 30
+    data["SibSp"] = data.get("sibsp") if data.get("sibsp") is not None else 0
+    data["Parch"] = data.get("parch") if data.get("parch") is not None else 0
+    data["Fare"] = data.get("fare") if data.get("fare") is not None else 32.2
+    data["Embarked"] = data.get("embarked") or "S"
+    data["Title"] = data.get("title") or "Mr"
 
-        # Encode categorical variables
-        sex_encoded = feature_encoders['sex'].transform([passenger.sex])[0]
-        embarked_encoded = feature_encoders['embarked'].transform([embarked])[0]
-        title_encoded = feature_encoders['title'].transform([title])[0]
-        cabin_encoded = feature_encoders['cabin'].transform([cabin_letter])[0]
+    # Derived features
+    data["Age_Class"] = data["Age"] * data["Pclass"]
 
-        # Create Age*Class interaction
-        age_class = passenger.age * passenger.pclass
+    # Encodings
+    data["Sex_encoded"] = 0 if data["Sex"] == "male" else 1
+    data["Embarked_encoded"] = {"S": 0, "C": 1, "Q": 2}.get(data["Embarked"], 0)
+    data["Title_encoded"] = {
+        "Mr": 0, "Miss": 1, "Mrs": 2, "Master": 3, "Rare": 4
+    }.get(data["Title"], 0)
 
-        # Calculate age bin (approximate)
-        if passenger.age < 16:
-            age_bin = 0
-        elif passenger.age < 32:
-            age_bin = 1
-        elif passenger.age < 48:
-            age_bin = 2
-        elif passenger.age < 64:
-            age_bin = 3
-        else:
-            age_bin = 4
+    # Create feature dictionary with core features that all models use
+    feature_dict = {
+        'Pclass': data["Pclass"],
+        'Sex_encoded': data["Sex_encoded"],
+        'Age': data["Age"],
+        'SibSp': data["SibSp"],
+        'Parch': data["Parch"],
+        'Fare': data["Fare"],
+        'Embarked_encoded': data["Embarked_encoded"],
+        'Title_encoded': data["Title_encoded"],
+    }
 
-        # Calculate fare bin (approximate)
-        if passenger.fare <= 7.91:
-            fare_bin = 0
-        elif passenger.fare <= 14.45:
-            fare_bin = 1
-        elif passenger.fare <= 31.0:
-            fare_bin = 2
-        else:
-            fare_bin = 3
-
-        # Calculate family size bin
-        if family_size == 1:
-            family_size_bin = 0  # Single
-        elif family_size <= 4:
-            family_size_bin = 1  # Small
-        elif family_size <= 7:
-            family_size_bin = 2  # Medium
-        else:
-            family_size_bin = 3  # Large
-
-        # Return feature vector in the order expected by models
-        features = [
-            passenger.pclass,  # Pclass
-            sex_encoded,  # Sex
-            passenger.age,  # Age
-            passenger.sibsp,  # SibSp
-            passenger.parch,  # Parch
-            passenger.fare,  # Fare
-            embarked_encoded,  # Embarked
-            title_encoded,  # Title
-            family_size,  # FamilySize
-            is_alone,  # IsAlone
-            age_class,  # Age*Class
-            cabin_encoded,  # Cabin (deck)
-            age_bin,  # AgeBin
-            fare_bin,  # FareBin
-            family_size_bin  # FamilySizeBin
-        ]
-
-        return np.array(features).reshape(1, -1)
-
-    except Exception as e:
-        logger.error(f"Error preprocessing passenger data: {e}")
-        raise
+    return pd.DataFrame([feature_dict])
 
 
 def train_default_models():
@@ -306,15 +279,24 @@ def train_default_models():
     if train_df is None:
         load_dataset()
 
+    train_df['Age_Class'] = train_df['Age'] * train_df['Pclass']
+    train_df['Age*Class'] = train_df['Age'] * train_df['Pclass']
+
     # Define feature columns based on the notebook
-    feature_columns = [
+    # feature_columns = [
+    #     'Pclass', 'Sex_encoded', 'Age', 'SibSp', 'Parch', 'Fare',
+    #     'Embarked_encoded', 'Title_encoded', 'FamilySize',
+    #     'IsAlone', 'Age_Class', 'Cabin_encoded',
+    #     'AgeBin', 'FareBin', 'FamilySizeBin'
+    # ]
+
+
+    core_features = [
         'Pclass', 'Sex_encoded', 'Age', 'SibSp', 'Parch', 'Fare',
-        'Embarked_encoded', 'Title_encoded', 'FamilySize',
-        'IsAlone', 'Age*Class', 'Cabin_encoded',
-        'AgeBin', 'FareBin', 'FamilySizeBin'
+        'Embarked_encoded', 'Title_encoded'
     ]
 
-    X = train_df[feature_columns]
+    X = train_df[core_features]
     y = train_df['Survived']
 
     # Feature scaling for better performance
@@ -326,7 +308,21 @@ def train_default_models():
 
     # Store the scaler for future use
     os.makedirs("models", exist_ok=True)
-    joblib.dump(scaler, "models/scaler.pkl")
+
+    # Clear existing default models (to prevent accumulation)
+    for f in os.listdir("models"):
+        if f.startswith("default_") and os.path.isfile(os.path.join("models", f)):
+            os.remove(os.path.join("models", f))
+
+        # Clean up global dictionaries
+    for model_id in list(models.keys()):
+        if model_id.startswith("default_"):
+            if model_id in models:
+                del models[model_id]
+            if model_id in model_metadata:
+                del model_metadata[model_id]
+            if model_id in trained_model_features:
+                del trained_model_features[model_id]
 
     # Define cross-validation
     kfold = StratifiedKFold(n_splits=10, shuffle=True, random_state=42)
@@ -336,7 +332,6 @@ def train_default_models():
         try:
             logger.info(f"Training {algo_name} model...")
 
-            # Configure algorithm parameters based on notebook
             # Configure algorithm parameters based on notebook
             if algo_name == "random_forest":
                 model = algo_class(n_estimators=100, criterion="gini",
@@ -374,20 +369,32 @@ def train_default_models():
             # Store model
             model_id = f"default_{algo_name}"
             models[model_id] = model
+            trained_model_features[model_id] = core_features
+            model_accuracy[model_id] = round(test_accuracy, 4)
             model_metadata[model_id] = {
                 "id": model_id,
                 "name": algo_name.replace("_", " ").title(),
                 "algorithm": algo_name,
-                "features": feature_columns,
+                "features": core_features,
                 "accuracy": round(test_accuracy, 4),
                 "cv_accuracy": round(cv_mean, 4),
                 "created_at": datetime.now().isoformat(),
                 "is_default": True
             }
 
+
             # Save model to disk
             model_path = f"models/{model_id}.pkl"
+            # features_path = f"models/{model_id}_features.pkl"
+            # metadata_path = f"models/{model_id}_metadata.pkl"
+
             joblib.dump(model, model_path)
+
+            # with open(features_path, "wb") as f:
+            #     pickle.dump(feature_columns, f)
+            #
+            # with open(metadata_path, "wb") as f:
+            #     pickle.dump(model_metadata, f)
 
             logger.info(f"Trained {algo_name} with accuracy: {test_accuracy:.4f}, CV accuracy: {cv_mean:.4f}")
 
@@ -395,51 +402,59 @@ def train_default_models():
             logger.error(f"Error training {algo_name}: {e}")
 
 
+
 @app.on_event("startup")
 async def startup_event():
-    """Initialize models on startup"""
+    """Initialize models on startup - training default models fresh each time"""
+    global models, model_metadata, trained_model_features
+
     logger.info("Starting Model Backend...")
 
-    # Load existing models or train new ones
-    if os.path.exists("models") and os.listdir("models") and any(
-            f.endswith(".pkl") and f != "scaler.pkl" for f in os.listdir("models")):
-        logger.info("Loading existing models from disk...")
+    # Always train default models fresh at startup
+    train_default_models()
 
-        # Load datasets first
-        load_dataset()
-
+    # Load any custom models
+    if os.path.exists("models"):
         for model_file in os.listdir("models"):
-            if model_file.endswith(".pkl") and model_file != "scaler.pkl":
+            if model_file.endswith(".pkl") and not model_file.endswith("_scaler.pkl") and not model_file.endswith(
+                    "_features.pkl"):
                 model_id = model_file.replace(".pkl", "")
+
+                # Skip default models as we just trained them
+                if model_id.startswith("default_"):
+                    continue
+
                 try:
                     model = joblib.load(f"models/{model_file}")
                     models[model_id] = model
 
-                    # We need to reconstruct metadata for loaded models
-                    if model_id.startswith("default_"):
-                        algo_name = model_id.replace("default_", "")
-                        feature_columns = [
-                            'Pclass', 'Sex_encoded', 'Age', 'SibSp', 'Parch', 'Fare',
-                            'Embarked_encoded', 'Title_encoded', 'FamilySize',
-                            'IsAlone', 'Age*Class', 'Cabin_encoded'
+                    # Load associated features
+                    features_path = f"models/{model_id}_features.pkl"
+                    if os.path.exists(features_path):
+                        with open(features_path, "rb") as f:
+                            trained_model_features[model_id] = pickle.load(f)
+                        logger.info(f"Loaded custom model: {model_id}")
+                    else:
+                        logger.warning(f"No feature list found for {model_id}; using fallback")
+                        trained_model_features[model_id] = [
+                            'Pclass', 'Sex_encoded', 'Age', 'Fare',
+                            'Embarked_encoded', 'Title_encoded'
                         ]
 
+                    # Create metadata for custom model
+                    if model_id not in model_metadata:
                         model_metadata[model_id] = {
                             "id": model_id,
-                            "name": algo_name.replace("_", " ").title(),
-                            "algorithm": algo_name,
-                            "features": feature_columns,
-                            "accuracy": 0.0,  # We don't have this information
+                            "name": model_id.replace("custom_", "").replace("_", " ").title(),
+                            "algorithm": model_id.split("_")[1] if len(model_id.split("_")) > 1 else "unknown",
+                            "features": trained_model_features[model_id],
+                            "accuracy": model_accuracy[model_id],  # Default
                             "created_at": datetime.now().isoformat(),
-                            "is_default": True
+                            "is_default": False
                         }
 
-                    logger.info(f"Loaded model: {model_id}")
                 except Exception as e:
-                    logger.error(f"Error loading model {model_id}: {e}")
-    else:
-        logger.info("No existing models found. Training default models...")
-        train_default_models()
+                    logger.error(f"Error loading custom model {model_id}: {e}")
 
 
 @app.get("/")
@@ -453,54 +468,92 @@ async def health_check():
 
 
 @app.post("/api/predict", response_model=PredictionResponse)
-async def predict_survival(request: PredictionRequest):
+async def predict(request: PredictionRequest):
     """Make survival predictions using specified models"""
     try:
-        # Ensure data is loaded
         if train_df is None:
             load_dataset()
 
-        # Preprocess passenger data
-        features = preprocess_passenger_data(request.passenger)
+        logger.info(f"Received prediction request for models: {request.model_names}")
 
-        # Load scaler and transform
-        scaler_path = "models/scaler.pkl"
-        if os.path.exists(scaler_path):
-            scaler = joblib.load(scaler_path)
-            features = scaler.transform(features)
+        # Preprocess passenger data to standard format
+        passenger_features = preprocess_passenger_data(request.passenger)
+        logger.info(f"Processed passenger features: {list(passenger_features.columns)}")
 
         predictions = {}
 
         for model_name in request.model_names:
-            # Find model by name or ID
-            model_id = None
-            for mid, metadata in model_metadata.items():
-                if metadata["name"].lower() == model_name.lower() or mid == model_name:
-                    model_id = mid
-                    break
+            try:
+                # Find the model by name or ID
+                model_id = None
+                for mid, metadata in model_metadata.items():
+                    if model_name.lower() == metadata["name"].lower() or model_name == mid:
+                        model_id = mid
+                        break
 
-            if model_id is None or model_id not in models:
-                raise HTTPException(status_code=404, detail=f"Model '{model_name}' not found")
+                if not model_id or model_id not in models:
+                    logger.warning(f"Model not found: {model_name}")
+                    predictions[model_name] = {
+                        "prediction": "Error",
+                        "error": f"Model '{model_name}' not found"
+                    }
+                    continue
 
-            model = models[model_id]
+                model = models[model_id]
 
-            # Make prediction
-            prediction = model.predict(features)[0]
+                # Get the exact features this model was trained on
+                model_features = trained_model_features.get(model_id)
+                if not model_features:
+                    logger.warning(f"No feature list for model {model_id}, using basic features")
+                    model_features = ['Pclass', 'Sex_encoded', 'Age', 'Fare', 'Embarked_encoded', 'Title_encoded']
 
-            # Get probability if available
-            probability = None
-            if hasattr(model, "predict_proba"):
-                proba = model.predict_proba(features)[0]
-                probability = {
-                    "survived": float(proba[1]),
-                    "died": float(proba[0])
+                # Extract only the features this model was trained on
+                available_features = [f for f in model_features if f in passenger_features.columns]
+                if len(available_features) < len(model_features):
+                    logger.warning(f"Missing features for {model_id}: {set(model_features) - set(available_features)}")
+
+                if len(available_features) < 3:
+                    logger.error(f"Not enough features available for {model_id}")
+                    predictions[model_name] = {
+                        "prediction": "Error",
+                        "error": "Not enough features available"
+                    }
+                    continue
+
+                # Create a new dataframe with only the needed features, without feature names
+                # This prevents the sklearn warning about feature names
+                X = passenger_features[available_features].values
+
+                # Make prediction
+                prediction = int(model.predict(X)[0])
+
+                # Get probability if available
+                probability = None
+                if hasattr(model, "predict_proba"):
+                    try:
+                        proba = model.predict_proba(X)[0]
+                        probability = {
+                            "survived": float(proba[1]),
+                            "died": float(proba[0])
+                        }
+                    except Exception as e:
+                        logger.warning(f"Could not get probability for {model_name}: {e}")
+
+                # Store prediction result
+                predictions[model_name] = {
+                    "prediction": "Survived" if prediction == 1 else "Did not survive",
+                    "prediction_value": prediction,
+                    "probability": probability
                 }
 
-            predictions[model_name] = {
-                "prediction": "Survived" if prediction == 1 else "Did not survive",
-                "prediction_value": int(prediction),
-                "probability": probability
-            }
+                logger.info(f"Successful prediction with {model_name}: {prediction}")
+
+            except Exception as e:
+                logger.error(f"Error predicting with {model_name}: {e}")
+                predictions[model_name] = {
+                    "prediction": "Error",
+                    "error": str(e)
+                }
 
         return PredictionResponse(predictions=predictions)
 
@@ -510,9 +563,29 @@ async def predict_survival(request: PredictionRequest):
 
 
 @app.get("/api/models", response_model=List[ModelInfo])
-async def get_models():
-    """Get list of all available models"""
-    return list(model_metadata.values())
+async def get_models(custom_only: bool = False, default_only: bool = False):
+    """Get list of all available models with optional filtering"""
+    if custom_only:
+        result = [metadata for model_id, metadata in model_metadata.items() if not metadata["is_default"]]
+    elif default_only:
+        result = [metadata for model_id, metadata in model_metadata.items() if metadata["is_default"]]
+    else:
+        # Default behavior: return all models
+        result = list(model_metadata.values())
+
+    return result
+
+@app.get("/api/models/default", response_model=List[ModelInfo])
+async def get_default_models():
+    """Get list of default models only"""
+    default_models = [metadata for model_id, metadata in model_metadata.items() if metadata["is_default"]]
+    return default_models
+
+@app.get("/api/models/custom", response_model=List[ModelInfo])
+async def get_custom_models():
+    """Get list of custom models only"""
+    custom_models = [metadata for model_id, metadata in model_metadata.items() if not metadata["is_default"]]
+    return custom_models
 
 
 @app.get("/api/features")
@@ -532,7 +605,7 @@ async def get_features():
         {"name": "Title", "description": "Title extracted from name"},
         {"name": "FamilySize", "description": "Total family members aboard including passenger"},
         {"name": "IsAlone", "description": "Whether passenger traveled alone"},
-        {"name": "Age*Class", "description": "Age * Class interaction"},
+        {"name": "Age_Class", "description": "Age * Class interaction"},
         {"name": "CabinLetter", "description": "Deck information from cabin"}
     ]
 
@@ -561,7 +634,7 @@ async def train_model(request: TrainModelRequest):
             "Title": "Title_encoded",
             "FamilySize": "FamilySize",
             "IsAlone": "IsAlone",
-            "Age*Class": "Age*Class",
+            "Age_Class": "Age_Class",
             "CabinLetter": "Cabin_encoded",
             "AgeBin": "AgeBin",
             "FareBin": "FareBin",
@@ -624,6 +697,7 @@ async def train_model(request: TrainModelRequest):
 
         # Store model
         models[model_id] = model
+        trained_model_features[model_id] = feature_columns
         model_metadata[model_id] = {
             "id": model_id,
             "name": request.model_name,
@@ -639,6 +713,8 @@ async def train_model(request: TrainModelRequest):
         os.makedirs("models", exist_ok=True)
         joblib.dump(model, f"models/{model_id}.pkl")
         joblib.dump(scaler, f"models/{model_id}_scaler.pkl")
+        with open(f"models/{model_id}_features.pkl", "wb") as f:
+            pickle.dump(feature_columns, f)
 
         return {
             "message": f"Model '{request.model_name}' trained successfully",
